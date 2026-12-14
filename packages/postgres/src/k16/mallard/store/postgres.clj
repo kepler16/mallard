@@ -74,7 +74,8 @@
   {:malli/schema [:-> ?Props mallard.store/?DataStore]}
   [{:keys [ds schema-name table-name]
     :or {schema-name "mallard"}}]
-  (let [history-table (str schema-name "." table-name)]
+  (let [history-table (str schema-name "." table-name)
+        lock (hash (str history-table "_lock"))]
     (jdbc/with-transaction [tx ds]
       (jdbc/execute! tx [(format "CREATE SCHEMA IF NOT EXISTS %s" schema-name)])
       (jdbc/execute! tx [(format create-history-table history-table)])
@@ -104,7 +105,6 @@
 
       (acquire-lock! [_]
         (let [conn (jdbc/get-connection ds)
-              lock (hash (str history-table "_lock"))
               acquired? (-> (jdbc/execute-one!
                              conn
                              [(format
@@ -114,8 +114,17 @@
                             :lock_acquired)]
           (if acquired?
             conn
-            (throw (ex-info "Failed to acquire migration lock"
-                            {:lock-id lock})))))
+            (do
+              (AutoCloseable/.close conn)
+              (throw (ex-info "Failed to acquire migration lock"
+                              {:lock-id lock}))))))
 
+      ;; The lock is held by the session and not by the connection handle. A
+      ;; pooled connection keeps its session when it is closed, so closing it
+      ;; alone would leave the lock held until the pool drops the connection.
       (release-lock! [_ lock-conn]
-        (AutoCloseable/.close lock-conn)))))
+        (try
+          (jdbc/execute-one! lock-conn
+                             [(format "select pg_advisory_unlock(%d)" lock)])
+          (finally
+            (AutoCloseable/.close lock-conn)))))))

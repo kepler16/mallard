@@ -5,7 +5,8 @@
    [k16.mallard.store :as mallard.store]
    [k16.mallard.store.postgres :as store.pg]
    [k16.mallard.test.pg :as test.pg]
-   [matcher-combinators.test]))
+   [matcher-combinators.test]
+   [next.jdbc :as jdbc]))
 
 (defn- now []
   (java.time.Instant/now))
@@ -85,3 +86,20 @@
                         (catch Exception _ false))))
           (mallard.store/release-lock! store lock)
           (is (boolean (mallard.store/acquire-lock! store2))))))))
+
+(deftest pg-datastore-pooled-lock-release-test
+  (testing "Should release a lock that was held by a pooled connection"
+    (let [store (store.pg/create-datastore {:ds *pg*
+                                            :table-name "migration"})
+          ;; Not pooled, so that it never shares a session with the pool.
+          other-ds (jdbc/get-datasource
+                    (assoc test.pg/base-ds-config :dbname test.pg/DB_NAME))
+          other-store (store.pg/create-datastore {:ds other-ds
+                                                  :table-name "migration"})
+
+          lock (mallard.store/acquire-lock! store)]
+      (mallard.store/release-lock! store lock)
+
+      (let [other-lock (mallard.store/acquire-lock! other-store)]
+        (is (boolean other-lock))
+        (mallard.store/release-lock! other-store other-lock)))))
